@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -68,6 +68,7 @@ interface Inscricao {
 interface Seminario {
   id: number
   title: string
+  modalidade: "online" | "presencial"
   data_inicio: string | null
   data_fim: string | null
   estado: string
@@ -255,6 +256,9 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
   const [loadingSeminarInscricoes, setLoadingSeminarInscricoes] = useState(false)
   const [errorSeminarInscricoes, setErrorSeminarInscricoes] = useState<string | null>(null)
   const [refreshingInscricoes, setRefreshingInscricoes] = useState(false)
+  const [descredenciandoId, setDescredenciandoId] = useState<number | null>(null)
+  const [avisoPresenca, setAvisoPresenca] = useState("")
+  const listaRequest = useRef<AbortController | null>(null)
 
   const projetoAtual = projetos.find((p) => p.id === projeto)
   const IconComponent = projetoAtual?.icon || BuildingIcon
@@ -278,11 +282,14 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
 
   // Função para buscar inscrições do seminário
   const fetchSeminarInscricoes = async (isRefresh = false) => {
+    listaRequest.current?.abort()
     if (!selectedSeminarId) {
       setSeminarInscricoes([])
       return
     }
 
+    const controller = new AbortController()
+    listaRequest.current = controller
     if (isRefresh) {
       setRefreshingInscricoes(true)
     } else {
@@ -291,26 +298,61 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
     setErrorSeminarInscricoes(null)
 
     try {
-      const response = await fetch(`/api/inscricoes?seminarioId=${selectedSeminarId}`)
+      const response = await fetch(`/api/inscricoes?seminarioId=${selectedSeminarId}`, { signal: controller.signal })
       if (!response.ok) {
         const errorData = await response.json()
         throw new Error(errorData.message || `HTTP error! status: ${response.status}`)
       }
       const data = await response.json()
-      setSeminarInscricoes(data)
+      if (!controller.signal.aborted) setSeminarInscricoes(data)
     } catch (e: any) {
+      if (controller.signal.aborted) return
       console.error("Erro ao buscar inscrições do seminário:", e)
       setErrorSeminarInscricoes(e.message || "Erro ao carregar inscrições do seminário.")
     } finally {
-      setLoadingSeminarInscricoes(false)
-      setRefreshingInscricoes(false)
+      if (!controller.signal.aborted) {
+        setLoadingSeminarInscricoes(false)
+        setRefreshingInscricoes(false)
+      }
     }
   }
 
   // Efeito para buscar inscrições do seminário selecionado
   useEffect(() => {
+    setAvisoPresenca("")
     fetchSeminarInscricoes()
+    return () => listaRequest.current?.abort()
   }, [selectedSeminarId])
+
+  async function descredenciar(inscricao: Inscricao) {
+    if (!selectedSeminarId || descredenciandoId !== null) return
+    if (!window.confirm(`Descredenciar ${inscricao.nome_completo} deste seminário? A inscrição será mantida.`)) return
+
+    setDescredenciandoId(inscricao.id)
+    setAvisoPresenca("")
+    try {
+      const response = await fetch("/api/inscricoes", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          inscricaoId: inscricao.id, seminarioId: Number(selectedSeminarId), confirmacao_presenca: false,
+        }),
+      })
+      if (!response.ok) {
+        const erro = await response.json().catch(() => null)
+        throw new Error(erro?.message || "Não foi possível descredenciar. Atualize a lista e tente novamente.")
+      }
+      setSeminarInscricoes(lista => lista.map(item =>
+        item.id === inscricao.id ? { ...item, confirmacao_presenca: false } : item
+      ))
+      setAvisoPresenca(`Presença de ${inscricao.nome_completo} desfeita.`)
+    } catch (error) {
+      setAvisoPresenca(error instanceof TypeError ? "Falha de conexão. Atualize a lista e tente novamente." :
+        error instanceof Error ? error.message : "Não foi possível descredenciar.")
+    } finally {
+      setDescredenciandoId(null)
+    }
+  }
 
   // Função para confirmar presença via QR Code
   const handleConfirmarPresencaQr = async () => {
@@ -515,6 +557,7 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
   }, [isProcessingQr, selectedSeminarId, qrResult])
 
   // Calcular estatísticas
+  const selectedSeminar = seminarios.find(s => s.id.toString() === selectedSeminarId)
   const totalInscritos = seminarInscricoes.length
   const presencasConfirmadas = seminarInscricoes.filter((i) => i.confirmacao_presenca).length
 
@@ -555,6 +598,7 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
           </CardHeader>
           <CardContent className="p-6">
             <Select
+              disabled={descredenciandoId !== null}
               onValueChange={(value) => {
                 setSelectedSeminarId(value)
                 localStorage.setItem(`seminarioSelecionado_${projeto}`, value)
@@ -565,7 +609,7 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
                 <SelectValue placeholder="Escolha um seminário para iniciar o credenciamento">
                   {(selectedSeminarId && seminarios.length > 0) ? (
                     <div className="w-full text-center break-words whitespace-normal max-w-full">
-                      {seminarios.find(s => s.id.toString() === selectedSeminarId)?.title}
+                      {selectedSeminar?.title}
                     </div>
                   ) : null}
                 </SelectValue>
@@ -583,6 +627,15 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
                 ))}
               </SelectContent>
             </Select>
+            {selectedSeminar?.modalidade === "online" && (
+              <div className="mt-4">
+                <p className="text-sm font-medium">Link de confirmação para os participantes</p>
+                <a className="break-all text-blue-700 underline underline-offset-4"
+                  href={`/online/${selectedSeminar.id}`} target="_blank" rel="noopener noreferrer">
+                  {`${window.location.origin}/online/${selectedSeminar.id}`}
+                </a>
+              </div>
+            )}
           </CardContent>
         </Card>
 
@@ -802,7 +855,7 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
                   {selectedSeminarId && (
                     <Button
                       onClick={() => fetchSeminarInscricoes(true)}
-                      disabled={refreshingInscricoes || loadingSeminarInscricoes}
+                      disabled={refreshingInscricoes || loadingSeminarInscricoes || descredenciandoId !== null}
                       size="sm"
                       className="bg-gradient-to-r from-orange-500 to-red-500 hover:from-orange-600 hover:to-red-600 text-white border-0 shadow-lg hover:shadow-xl transition-all duration-300 font-semibold"
                     >
@@ -822,6 +875,7 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
                 </div>
               </CardHeader>
               <CardContent className="p-6">
+                <p role="status" className="text-sm font-medium text-slate-700 empty:hidden mb-3">{avisoPresenca}</p>
                 {loadingSeminarInscricoes ? (
                   <div className="flex items-center justify-center h-40">
                     <Loader2 className="h-8 w-8 animate-spin mr-2" />
@@ -851,7 +905,20 @@ function CredenciamentoPage({ projeto, onVoltar }: { projeto: string; onVoltar: 
                       <TableBody>
                         {seminarInscricoes.map((inscricao) => (
                           <TableRow key={inscricao.id} className="hover:bg-gray-50">
-                            <TableCell className="font-medium text-xs md:text-sm break-words max-w-[120px]">{inscricao.nome_completo}</TableCell>
+                            <TableCell className="font-medium text-xs md:text-sm">
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                <span>{inscricao.nome_completo}</span>
+                                {inscricao.confirmacao_presenca && (
+                                  <Button type="button" variant="outline" size="sm"
+                                    className="border-red-200 text-red-700 hover:bg-red-50 hover:text-red-800"
+                                    aria-label={`Descredenciar ${inscricao.nome_completo}`}
+                                    disabled={descredenciandoId !== null || refreshingInscricoes}
+                                    onClick={() => descredenciar(inscricao)}>
+                                    {descredenciandoId === inscricao.id ? "Descredenciando…" : "Descredenciar"}
+                                  </Button>
+                                )}
+                              </div>
+                            </TableCell>
                             <TableCell className="text-xs md:text-sm break-words max-w-[80px]">{inscricao.divisao}</TableCell>
                             <TableCell className="text-xs md:text-sm break-words max-w-[80px]">
                               {inscricao.data_inscricao ? new Date(inscricao.data_inscricao).toLocaleDateString() : "N/A"}

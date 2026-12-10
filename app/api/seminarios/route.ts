@@ -7,6 +7,7 @@ export async function GET() {
             select: {
                 id: true,
                 title: true,
+                modalidade: true,
                 data_inicio: true,
                 data_fim: true,
                 estado: true,

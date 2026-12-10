@@ -38,6 +38,7 @@ model Seminario {
   video_embed     String    @db.Text
   created_at      DateTime  @default(now()) @db.DateTime(0)
   categoria       String?   @db.VarChar(100)
+  modalidade      SeminarioModalidade @default(presencial)
   estado          String    @db.VarChar(2)
   municipio       String    @db.VarChar(100)
   author_id       Int
@@ -56,4 +57,9 @@ enum SeminarioStatus {
   em_andamento
   encerrado
   cancelado
+}
+
+enum SeminarioModalidade {
+  presencial
+  online
 }
